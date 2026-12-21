@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#050505">
+  <title>Respring — Visual Stress Test</title>
+  <style>
+    :root { color-scheme: dark; --orange:#ff7a18; --muted:#a7a7a7; }
+    * { box-sizing:border-box; }
+    html,body { margin:0; min-height:100%; background:#050505; color:#fff;
+      font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    body { overflow-x:hidden; }
+    #scene { position:fixed; inset:0; width:100%; height:100%; z-index:0; }
+    .shade { position:fixed; inset:0; z-index:1; pointer-events:none;
+      background:radial-gradient(ellipse at center,transparent 15%,rgba(0,0,0,.72) 100%); }
+    main { position:relative; z-index:2; min-height:100svh; display:grid; place-items:center;
+      padding:28px 18px; }
+    .panel { width:min(100%,440px); padding:26px; border:1px solid #333;
+      border-radius:22px; background:rgba(12,12,12,.86); backdrop-filter:blur(14px);
+      box-shadow:0 20px 80px #0009; }
+    .eyebrow { color:var(--orange); font-size:11px; font-weight:800; letter-spacing:.22em; }
+    h1 { margin:8px 0 4px; font-size:clamp(30px,8vw,42px); letter-spacing:-.05em; }
+    .sub { margin:0 0 24px; color:var(--muted); font-size:14px; line-height:1.5; }
+    .status { display:flex; align-items:center; gap:9px; color:#ddd; font-size:13px; margin:0 0 20px; }
+    .dot { width:8px; height:8px; border-radius:50%; background:#666; }
+    .dot.live { background:#ff7a18; box-shadow:0 0 12px #ff7a18; }
+    .control { margin:18px 0; }
+    .line { display:flex; justify-content:space-between; gap:12px; margin-bottom:9px;
+      font-size:13px; color:#e8e8e8; }
+    output { color:var(--orange); font-variant-numeric:tabular-nums; }
+    input[type=range] { width:100%; accent-color:var(--orange); }
+    select { width:100%; background:#171717; color:#fff; border:1px solid #444;
+      border-radius:10px; padding:11px; }
+    .buttons { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:24px; }
+    button { border:0; border-radius:12px; padding:13px 16px; font-weight:800;
+      cursor:pointer; font-size:14px; }
+    button:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid #ff9a4d; outline-offset:3px; }
+    #start { background:var(--orange); color:#160b03; }
+    #stop { background:#292929; color:#fff; border:1px solid #555; }
+    #stop:disabled { opacity:.45; cursor:not-allowed; }
+    .timer { margin-top:18px; display:flex; justify-content:space-between; color:#aaa; font-size:12px; }
+    .timer strong { color:#fff; font-variant-numeric:tabular-nums; }
+    .note { margin:18px 0 0; padding-top:15px; border-top:1px solid #303030;
+      color:#888; font-size:11px; line-height:1.55; }
+    @media (prefers-reduced-motion:reduce) { * { scroll-behavior:auto !important; } }
+  </style>
+</head>
+<body>
+  <canvas id="scene" aria-hidden="true"></canvas><div class="shade"></div>
+  <main>
+    <section class="panel" aria-labelledby="heading">
+      <div class="eyebrow">CONTROLLED VISUAL TEST</div>
+      <h1 id="heading">RESPring<span style="color:var(--orange)">.</span></h1>
+      <p class="sub">A lightweight animated graphics demo. Adjust the visuals, run briefly, and stop whenever you want.</p>
+      <div class="status"><span id="dot" class="dot"></span><span id="status">Idle · animation paused</span></div>
+
+      <div class="control">
+        <div class="line"><label for="intensity">Visual intensity</label><output id="intensityValue">50%</output></div>
+        <input id="intensity" type="range" min="10" max="100" value="50">
+      </div>
+      <div class="control">
+        <div class="line"><label for="duration">Run duration</label></div>
+        <select id="duration">
+          <option value="10">10 seconds</option>
+          <option value="20" selected>20 seconds</option>
+          <option value="30">30 seconds</option>
+        </select>
+      </div>
+
+      <div class="buttons">
+        <button id="start" type="button">START TEST</button>
+        <button id="stop" type="button" disabled>EMERGENCY STOP</button>
+      </div>
+      <div class="timer"><span>TIME REMAINING</span><strong id="remaining">00:00</strong></div>
+      <p class="note">This demo only animates a bounded canvas effect. It does not create background workers, allocate large memory blocks, or attempt to crash or restart your device. Closing this tab also stops the animation.</p>
+    </section>
+  </main>
+<script>
+(() => {
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const intensity = document.getElementById('intensity');
+  const intensityValue = document.getElementById('intensityValue');
+  const duration = document.getElementById('duration');
+  const startBtn = document.getElementById('start');
+  const stopBtn = document.getElementById('stop');
+  const status = document.getElementById('status');
+  const dot = document.getElementById('dot');
+  const remaining = document.getElementById('remaining');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let running = false, raf = 0, endAt = 0, lastFrame = 0, width = 0, height = 0;
+  let particles = [];
+  const MAX_PARTICLES = 90;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    width = Math.max(1, Math.floor(innerWidth * dpr));
+    height = Math.max(1, Math.floor(innerHeight * dpr));
+    canvas.width = width; canvas.height = height;
+    ctx.setTransform(1,0,0,1,0,0);
+  }
+  function makeParticles() {
+    const count = Math.min(MAX_PARTICLES, Math.round(12 + Number(intensity.value) * .65));
+    particles = Array.from({length:count}, () => ({
+      x:Math.random()*width, y:Math.random()*height,
+      r:1+Math.random()*2.5, vx:(Math.random()-.5)*.45, vy:(Math.random()-.5)*.45,
+      phase:Math.random()*Math.PI*2
+    }));
+  }
+  function draw(now) {
+    if (!running) return;
+    if (now - lastFrame < 30) { raf = requestAnimationFrame(draw); return; }
+    lastFrame = now;
+    const power = Number(intensity.value)/100;
+    ctx.fillStyle = '#050505'; ctx.fillRect(0,0,width,height);
+    const cx = width/2, cy = height/2;
+    const radius = Math.min(width,height)*(.16 + .025*Math.sin(now*.0015));
+    const glow = ctx.createRadialGradient(cx,cy,2,cx,cy,radius*2.5);
+    glow.addColorStop(0,`rgba(255,122,24,${.18 + power*.22})`);
+    glow.addColorStop(1,'rgba(255,70,0,0)');
+    ctx.fillStyle=glow; ctx.fillRect(0,0,width,height);
+
+    ctx.save(); ctx.translate(cx,cy); ctx.rotate(now*.00012);
+    for(let ring=0; ring<3; ring++){
+      ctx.beginPath(); ctx.arc(0,0,radius*(1+ring*.48),0,Math.PI*2);
+      ctx.strokeStyle=`rgba(255,${105+ring*25},${25+ring*12},${.18+power*.42})`;
+      ctx.lineWidth=1+power*2; ctx.stroke();
+    }
+    ctx.restore();
+
+    for(const p of particles){
+      p.x += p.vx*(.4+power); p.y += p.vy*(.4+power);
+      if(p.x<0||p.x>width) p.vx *= -1;
+      if(p.y<0||p.y>height) p.vy *= -1;
+      const pulse=.45+.45*Math.sin(now*.002+p.phase);
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+      ctx.fillStyle=`rgba(255,${115+Math.floor(pulse*90)},${35},${.25+pulse*.55})`; ctx.fill();
+    }
+    if(now >= endAt) stop();
+    else {
+      const secs = Math.max(0,Math.ceil((endAt-now)/1000));
+      remaining.textContent = `00:${String(secs).padStart(2,'0')}`;
+      raf=requestAnimationFrame(draw);
+    }
+  }
+  function start() {
+    if (running) return;
+    running=true; endAt=performance.now()+Number(duration.value)*1000;
+    lastFrame=0; makeParticles();
+    status.textContent='Running · bounded visual animation'; dot.classList.add('live');
+    startBtn.disabled=true; stopBtn.disabled=false;
+    raf=requestAnimationFrame(draw);
+  }
+  function stop() {
+    running=false; cancelAnimationFrame(raf); raf=0;
+    particles=[]; ctx.fillStyle='#050505'; ctx.fillRect(0,0,width,height);
+    status.textContent='Stopped · animation cleaned up'; dot.classList.remove('live');
+    startBtn.disabled=false; stopBtn.disabled=true; remaining.textContent='00:00';
+  }
+  intensity.addEventListener('input',()=>{
+    intensityValue.value=intensity.value+'%';
+    if(running) makeParticles();
+  });
+  startBtn.addEventListener('click',start);
+  stopBtn.addEventListener('click',stop);
+  window.addEventListener('resize',resize);
+  window.addEventListener('pagehide',stop);
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden) stop(); });
+  resize();
+  ctx.fillStyle='#050505'; ctx.fillRect(0,0,width,height);
+  if(reducedMotion) status.textContent='Idle · reduced-motion preference detected';
+})();
+</script>
+</body>
+</html>
